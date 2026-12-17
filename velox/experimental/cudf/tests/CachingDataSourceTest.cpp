@@ -625,7 +625,7 @@ TEST_F(CachingDataSourceTest, ramMissReadsFromSsd) {
   memory::MallocAllocator allocator(memory::MemoryAllocator::Options{
       .capacity = 16 << 20, .reservationByteLimit = 0});
   auto cache = cache::AsyncDataCache::create(&allocator, std::move(ssdCache));
-  fillPattern(read_->data.size());
+  fillPattern(16384);
   auto input = maybeCacheKvikioDataSource(
       std::make_unique<MemorySource>(read_),
       path_,
@@ -634,27 +634,41 @@ TEST_F(CachingDataSourceTest, ramMissReadsFromSsd) {
       stats_,
       ioStatistics_);
 
-  // RAM miss, SSD cache miss.
-  // The bytes come from a KvikIO read into a new RAM entry.
-  input->host_read(64, 4096);
+  rmm::cuda_stream stream;
+  rmm::device_buffer dstDevice(
+      4096, stream, cudf::get_current_device_resource_ref());
+  auto* dstDevicePtr = static_cast<uint8_t*>(dstDevice.data());
 
-  // Write the entry to the SSD cache, then drop it from RAM.
+  // RAM miss, SSD cache miss.
+  // The bytes come from two KvikIO reads into two new RAM entries.
+  input->host_read(64, 4096);
+  input->device_read_async(8192, 4096, dstDevicePtr, stream).get();
+
+  // Write the entries to the SSD cache, then drop them from RAM.
   ASSERT_TRUE(cache->ssdCache()->startWrite());
   cache->saveToSsd(/*saveAll=*/true);
   cache->ssdCache()->waitForWriteToFinish();
   cache->clear();
 
-  // RAM miss, SSD cache hit.
-  // The bytes come from the SSD cache, not from a second KvikIO read.
+  // RAM miss, SSD cache hit, in a host read.
+  // The bytes come from the SSD cache, not from a third KvikIO read.
   std::vector<uint8_t> dst(4096);
   EXPECT_EQ(input->host_read(64, dst.size(), dst.data()), dst.size());
   EXPECT_EQ(std::memcmp(dst.data(), read_->data.data() + 64, dst.size()), 0);
-  EXPECT_EQ(read_->reads, 1);
+  EXPECT_EQ(read_->reads, 2);
+
+  // RAM miss, SSD cache hit, in a device read.
+  // The bytes come from the SSD cache, not from a third KvikIO read.
+  EXPECT_EQ(
+      input->device_read_async(8192, 4096, dstDevicePtr, stream).get(), 4096);
+  EXPECT_EQ(fromDevice(dstDevicePtr, 4096), read_->data.substr(8192, 4096));
+  EXPECT_EQ(read_->reads, 2);
+
   const auto metrics = stats_->stats();
-  EXPECT_EQ(metrics.at(kCudfKvikioCacheMissBytes).sum, 4096);
-  EXPECT_EQ(metrics.at(kCudfKvikioCacheSsdBytes).sum, 4096);
-  EXPECT_EQ(ioStatistics_->read().sum(), 4096);
-  EXPECT_EQ(ioStatistics_->ssdRead().sum(), 4096);
+  EXPECT_EQ(metrics.at(kCudfKvikioCacheMissBytes).sum, 8192);
+  EXPECT_EQ(metrics.at(kCudfKvikioCacheSsdBytes).sum, 8192);
+  EXPECT_EQ(ioStatistics_->read().sum(), 8192);
+  EXPECT_EQ(ioStatistics_->ssdRead().sum(), 8192);
 
   cache->shutdown();
 }
@@ -681,7 +695,7 @@ TEST_F(CachingDataSourceTest, failedSsdReadFallsBackToKvikio) {
   memory::MallocAllocator allocator(memory::MemoryAllocator::Options{
       .capacity = 16 << 20, .reservationByteLimit = 0});
   auto cache = cache::AsyncDataCache::create(&allocator, std::move(ssdCache));
-  fillPattern(read_->data.size());
+  fillPattern(16384);
   auto input = maybeCacheKvikioDataSource(
       std::make_unique<MemorySource>(read_),
       path_,
@@ -690,11 +704,17 @@ TEST_F(CachingDataSourceTest, failedSsdReadFallsBackToKvikio) {
       stats_,
       /*ioStatistics=*/nullptr);
 
-  // RAM miss, SSD cache miss.
-  // The bytes come from a KvikIO read into a new RAM entry.
-  input->host_read(64, 4096);
+  rmm::cuda_stream stream;
+  rmm::device_buffer dstDevice(
+      4096, stream, cudf::get_current_device_resource_ref());
+  auto* dstDevicePtr = static_cast<uint8_t*>(dstDevice.data());
 
-  // Write the entry to the SSD cache, then drop it from RAM.
+  // RAM miss, SSD cache miss.
+  // The bytes come from two KvikIO reads into two new RAM entries.
+  input->host_read(64, 4096);
+  input->device_read_async(8192, 4096, dstDevicePtr, stream).get();
+
+  // Write the entries to the SSD cache, then drop them from RAM.
   ASSERT_TRUE(cache->ssdCache()->startWrite());
   cache->saveToSsd(/*saveAll=*/true);
   cache->ssdCache()->waitForWriteToFinish();
@@ -711,20 +731,30 @@ TEST_F(CachingDataSourceTest, failedSsdReadFallsBackToKvikio) {
     ssdFile.write(garbage.data(), garbage.size());
   }
 
-  // RAM miss, failed SSD cache read.
-  // The bytes come from a second KvikIO read.
+  // RAM miss, failed SSD cache read, in a host read.
+  // The bytes come from a third KvikIO read.
   std::vector<uint8_t> dst(4096);
   EXPECT_EQ(input->host_read(64, dst.size(), dst.data()), dst.size());
   EXPECT_EQ(std::memcmp(dst.data(), read_->data.data() + 64, dst.size()), 0);
-  EXPECT_EQ(read_->reads, 2);
-  EXPECT_EQ(cache->ssdCache()->stats().readSsdCorruptions, 1);
-
-  // RAM miss again.
-  // The SSD cache entry is gone, and no SSD cache read fails.
-  cache->clear();
-  EXPECT_EQ(input->host_read(64, dst.size(), dst.data()), dst.size());
   EXPECT_EQ(read_->reads, 3);
   EXPECT_EQ(cache->ssdCache()->stats().readSsdCorruptions, 1);
+
+  // RAM miss, failed SSD cache read, in a device read.
+  // The bytes come from a fourth KvikIO read.
+  EXPECT_EQ(
+      input->device_read_async(8192, 4096, dstDevicePtr, stream).get(), 4096);
+  EXPECT_EQ(fromDevice(dstDevicePtr, 4096), read_->data.substr(8192, 4096));
+  EXPECT_EQ(read_->reads, 4);
+  EXPECT_EQ(cache->ssdCache()->stats().readSsdCorruptions, 2);
+
+  // RAM miss again.
+  // Both SSD cache entries are gone, and no SSD cache read fails.
+  cache->clear();
+  EXPECT_EQ(input->host_read(64, dst.size(), dst.data()), dst.size());
+  EXPECT_EQ(
+      input->device_read_async(8192, 4096, dstDevicePtr, stream).get(), 4096);
+  EXPECT_EQ(read_->reads, 6);
+  EXPECT_EQ(cache->ssdCache()->stats().readSsdCorruptions, 2);
 
   cache->shutdown();
 }
