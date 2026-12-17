@@ -1784,7 +1784,7 @@ Reader options map to `libcudf parquet_reader_options <https://docs.rapids.ai/ap
      - cudf.hive.use_buffered_input
      - bool
      - true
-     - Whether to use BufferedInput for CudfHiveDataSource (can use AsyncDataCache when HiveConfig file handle cache is enabled). If false, the file is read through KvikIO, which can also use AsyncDataCache when the split is cacheable.
+     - Whether to use BufferedInput for CudfHiveDataSource (can use AsyncDataCache when HiveConfig file handle cache is enabled). If false, the file is read through KvikIO. If true and BufferedInput cannot be set up for the file, the reader falls back to KvikIO. KvikIO can also use AsyncDataCache when the split is cacheable.
    * - cudf.hive.preload-column-chunks
      - cudf.hive.preload_column_chunks
      - bool
