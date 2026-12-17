@@ -1032,7 +1032,7 @@ TEST_F(TableScanTest, kvikioReadsUseCacheOnlyForCacheableSplits) {
                     .split(split)
                     .assertResults("SELECT * FROM tmp");
     const auto missBytes = getTableScanRuntimeStat(
-        task, cudf_velox::connector::hive::kCudfKvikioCacheMissBytes);
+        task, cudf_velox::connector::hive::kCudfCacheMissBytes);
     if (cacheable) {
       EXPECT_GT(missBytes, 0);
     } else {

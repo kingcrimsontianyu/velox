@@ -128,12 +128,12 @@ folly::Executor* fillExecutor() {
 }
 
 // Threads that copy a range to the GPU, through pinned buffers from a shared
-// pool. The thread count is cudf.kvikio_cache_copy_threads, kept low to limit
+// pool. The thread count is cudf.cache_copy_threads, kept low to limit
 // pinned memory. A copy thread waits for a KvikIO read only for the part of a
 // range that the async data cache cannot hold.
 folly::Executor* copyExecutor() {
   static auto* executor = [] {
-    const auto threads = CudfConfig::getInstance().kvikioCacheCopyThreads;
+    const auto threads = CudfConfig::getInstance().cacheCopyThreads;
     return new folly::CPUThreadPoolExecutor(
         threads, std::make_shared<folly::NamedThreadFactory>("CudfCacheCopy"));
   }();
@@ -405,7 +405,7 @@ class Reader {
         // Keep the pieces already copied. Read only the rest.
         const auto bytesRead =
             kvikioSource_->host_read(offset + copied, wanted, dst + copied);
-        countBytes(kCudfKvikioCacheBypassBytes, bytesRead);
+        countBytes(kCudfCacheBypassBytes, bytesRead);
         if (ioStatistics_) {
           ioStatistics_->read().increment(bytesRead);
         }
@@ -577,13 +577,13 @@ class Reader {
     // Hit: the entry is already filled. It may hold fewer than 'size' bytes.
     if (!entry->isExclusive()) {
       const auto bytes = pieceSize(pin, size);
-      countBytes(kCudfKvikioCacheHitBytes, bytes);
+      countBytes(kCudfCacheHitBytes, bytes);
       if (ioStatistics_) {
         ioStatistics_->ramHit().increment(bytes);
       }
       if (bytes < size) {
-        count(kCudfKvikioCacheReusedPrefixes);
-        countBytes(kCudfKvikioCacheReusedPrefixBytes, bytes);
+        count(kCudfCacheReusedPrefixes);
+        countBytes(kCudfCacheReusedPrefixBytes, bytes);
       }
       return pin;
     }
@@ -591,7 +591,7 @@ class Reader {
     // bytes, from the SSD cache if the SSD cache holds them, otherwise from the
     // file through KvikIO.
     if (fillEntryFromSsd(pin, offset)) {
-      countBytes(kCudfKvikioCacheSsdBytes, size);
+      countBytes(kCudfCacheSsdBytes, size);
       if (ioStatistics_) {
         ioStatistics_->ssdRead().increment(size);
       }
@@ -600,7 +600,7 @@ class Reader {
           offset, size, reinterpret_cast<uint8_t*>(entry->contiguousData()));
       // Never make a partly filled entry readable.
       VELOX_CHECK_EQ(bytesRead, size, "Short KvikIO read while filling cache");
-      countBytes(kCudfKvikioCacheMissBytes, size);
+      countBytes(kCudfCacheMissBytes, size);
       if (ioStatistics_) {
         ioStatistics_->read().increment(size);
       }
@@ -699,7 +699,7 @@ class Reader {
       const DeviceRead& read) {
     const auto bytesRead =
         kvikioSource_->device_read(offset, bytes, dst, read.stream);
-    countBytes(kCudfKvikioCacheBypassBytes, bytesRead);
+    countBytes(kCudfCacheBypassBytes, bytesRead);
     if (ioStatistics_) {
       ioStatistics_->read().increment(bytesRead);
     }

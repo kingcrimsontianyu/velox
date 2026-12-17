@@ -36,24 +36,20 @@ namespace facebook::velox::cudf_velox::connector::hive {
 /// Names of the runtime counters that the async data cache wrapper adds to the
 /// split's IoStats.
 /// Bytes served from async data cache entries that were already filled.
-inline constexpr std::string_view kCudfKvikioCacheHitBytes{
-    "cudfKvikioCacheHitBytes"};
+inline constexpr std::string_view kCudfCacheHitBytes{"cudfCacheHitBytes"};
 /// Bytes read through KvikIO to fill new async data cache entries.
-inline constexpr std::string_view kCudfKvikioCacheMissBytes{
-    "cudfKvikioCacheMissBytes"};
+inline constexpr std::string_view kCudfCacheMissBytes{"cudfCacheMissBytes"};
 /// Bytes read from the SSD cache to fill new async data cache entries.
-inline constexpr std::string_view kCudfKvikioCacheSsdBytes{
-    "cudfKvikioCacheSsdBytes"};
+inline constexpr std::string_view kCudfCacheSsdBytes{"cudfCacheSsdBytes"};
 /// Bytes of a cacheable split read through KvikIO because the async data cache
 /// could not be used for them.
-inline constexpr std::string_view kCudfKvikioCacheBypassBytes{
-    "cudfKvikioCacheBypassBytes"};
+inline constexpr std::string_view kCudfCacheBypassBytes{"cudfCacheBypassBytes"};
 /// Number of hits on an entry shorter than the rest of the requested range.
-inline constexpr std::string_view kCudfKvikioCacheReusedPrefixes{
-    "cudfKvikioCacheReusedPrefixes"};
-/// Bytes served by the hits that kCudfKvikioCacheReusedPrefixes counts.
-inline constexpr std::string_view kCudfKvikioCacheReusedPrefixBytes{
-    "cudfKvikioCacheReusedPrefixBytes"};
+inline constexpr std::string_view kCudfCacheReusedPrefixes{
+    "cudfCacheReusedPrefixes"};
+/// Bytes served by the hits that kCudfCacheReusedPrefixes counts.
+inline constexpr std::string_view kCudfCacheReusedPrefixBytes{
+    "cudfCacheReusedPrefixBytes"};
 
 /// Returns 'kvikioSource' wrapped so that its reads go through the async data
 /// cache, or 'kvikioSource' itself when the async data cache is null or the

@@ -629,12 +629,11 @@ void CudfConfig::initialize(
     partitionedOutputBatchRows =
         folly::to<int64_t>(config[kUcxPartitionedOutputBatchRows]);
   }
-  if (config.find(kCudfKvikioCacheCopyThreads) != config.end()) {
-    const auto threads =
-        folly::to<int32_t>(config[kCudfKvikioCacheCopyThreads]);
+  if (config.find(kCudfCacheCopyThreads) != config.end()) {
+    const auto threads = folly::to<int32_t>(config[kCudfCacheCopyThreads]);
     VELOX_USER_CHECK_GT(
-        threads, 0, "{} must be positive", kCudfKvikioCacheCopyThreads);
-    kvikioCacheCopyThreads = threads;
+        threads, 0, "{} must be positive", kCudfCacheCopyThreads);
+    cacheCopyThreads = threads;
   }
   if (config.find(kCudfLogFallback) != config.end()) {
     logFallback = folly::to<bool>(config[kCudfLogFallback]);

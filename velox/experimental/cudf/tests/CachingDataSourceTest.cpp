@@ -254,7 +254,7 @@ class CachingDataSourceTest : public testing::Test {
   static void SetUpTestSuite() {
     // The executors are created once per process: 2 copy threads and 8 fill
     // threads for all tests.
-    CudfConfig::getInstance().kvikioCacheCopyThreads = 2;
+    CudfConfig::getInstance().cacheCopyThreads = 2;
     setenv("KVIKIO_REMOTE_IO_MAX_CONCURRENT_REQUESTS", "8", 1);
     registerCudf();
   }
@@ -383,10 +383,10 @@ TEST_P(CachingDataSourceFragmentTest, deviceReadsReuseCachedFragments) {
       read_->recordedReads(),
       (ReadState::Requests{{kPrefixBytes, kTailBytes}}));
   auto metrics = stats_->stats();
-  EXPECT_EQ(metrics.at(kCudfKvikioCacheHitBytes).sum, kPrefixBytes);
-  EXPECT_EQ(metrics.at(kCudfKvikioCacheMissBytes).sum, kTailBytes);
-  EXPECT_EQ(metrics.at(kCudfKvikioCacheReusedPrefixes).sum, kFragments);
-  EXPECT_EQ(metrics.at(kCudfKvikioCacheReusedPrefixBytes).sum, kPrefixBytes);
+  EXPECT_EQ(metrics.at(kCudfCacheHitBytes).sum, kPrefixBytes);
+  EXPECT_EQ(metrics.at(kCudfCacheMissBytes).sum, kTailBytes);
+  EXPECT_EQ(metrics.at(kCudfCacheReusedPrefixes).sum, kFragments);
+  EXPECT_EQ(metrics.at(kCudfCacheReusedPrefixBytes).sum, kPrefixBytes);
 
   // Synchronous overloads and a smaller final fragment use the same chain.
   EXPECT_EQ(input->device_read(0, kBytes - 17, dst, stream), kBytes - 17);
@@ -428,8 +428,8 @@ TEST_F(
   control->releaseAll();
   EXPECT_EQ(reads.back().get(), 4096);
   EXPECT_EQ(fromDevice(dst, 5120), std::string(5120, 'x'));
-  EXPECT_EQ(stats_->stats().at(kCudfKvikioCacheHitBytes).sum, 1024);
-  EXPECT_EQ(stats_->stats().at(kCudfKvikioCacheMissBytes).sum, 4096);
+  EXPECT_EQ(stats_->stats().at(kCudfCacheHitBytes).sum, 1024);
+  EXPECT_EQ(stats_->stats().at(kCudfCacheMissBytes).sum, 4096);
 }
 
 TEST_F(CachingDataSourceTest, asyncSharedFillAndOutOfOrderCompletion) {
@@ -452,7 +452,7 @@ TEST_F(CachingDataSourceTest, asyncSharedFillAndOutOfOrderCompletion) {
   ASSERT_TRUE(waitUntil([&] { return control->submitted.load() == 2; }));
   control->completeNewest();
   ASSERT_TRUE(waitUntil([&] {
-    return stats_->stats().contains(kCudfKvikioCacheMissBytes);
+    return stats_->stats().contains(kCudfCacheMissBytes);
   })) << "A ready range must complete while the oldest range is still pending";
   EXPECT_EQ(reads.back().get(), 4096);
   EXPECT_EQ(fromDevice(dst + 12288, 4096), std::string(4096, 'a'));
@@ -461,7 +461,7 @@ TEST_F(CachingDataSourceTest, asyncSharedFillAndOutOfOrderCompletion) {
     EXPECT_EQ(reads[i].get(), 4096);
   }
   EXPECT_EQ(control->submitted, 2);
-  EXPECT_EQ(stats_->stats().at(kCudfKvikioCacheHitBytes).sum, 8192);
+  EXPECT_EQ(stats_->stats().at(kCudfCacheHitBytes).sum, 8192);
   EXPECT_EQ(fromDevice(dst, 16384), std::string(16384, 'a'));
 }
 
@@ -504,8 +504,7 @@ TEST_F(CachingDataSourceTest, asyncCapacityFailureUsesUncachedFallback) {
       input->device_read_async(0, read_->data.size(), dst, stream).get(),
       read_->data.size());
   EXPECT_EQ(control->submitted, 1);
-  EXPECT_EQ(
-      stats_->stats().at(kCudfKvikioCacheBypassBytes).sum, read_->data.size());
+  EXPECT_EQ(stats_->stats().at(kCudfCacheBypassBytes).sum, read_->data.size());
   EXPECT_EQ(fromDevice(dst, read_->data.size()), read_->data);
   EXPECT_EQ(cache_->refreshStats().numEntries, 0);
 }
@@ -532,7 +531,7 @@ TEST_F(CachingDataSourceTest, cachedPieceIsCopiedInChunks) {
   auto* dst = static_cast<uint8_t*>(destination.data());
   EXPECT_EQ(input->device_read(0, kBytes, dst, stream), kBytes);
   EXPECT_EQ(fromDevice(dst, kBytes), read_->data);
-  EXPECT_EQ(stats_->stats().at(kCudfKvikioCacheMissBytes).sum, kBytes);
+  EXPECT_EQ(stats_->stats().at(kCudfCacheMissBytes).sum, kBytes);
 }
 
 // A piece that cannot fit in the cache leaves the cached entries in place.
@@ -565,8 +564,8 @@ TEST_F(CachingDataSourceTest, missesHitsAndSynchronousOverloads) {
       fromDevice(owned->data(), owned->size()), read_->data.substr(19, kSize));
   EXPECT_EQ(read_->reads, 1);
   const auto metrics = stats_->stats();
-  EXPECT_EQ(metrics.at(kCudfKvikioCacheMissBytes).sum, kSize);
-  EXPECT_EQ(metrics.at(kCudfKvikioCacheHitBytes).sum, 2 * kSize);
+  EXPECT_EQ(metrics.at(kCudfCacheMissBytes).sum, kSize);
+  EXPECT_EQ(metrics.at(kCudfCacheHitBytes).sum, 2 * kSize);
   EXPECT_EQ(input->host_read(19, kSize)->size(), kSize);
   EXPECT_EQ(read_->reads, 1);
 }
@@ -596,8 +595,8 @@ TEST_F(CachingDataSourceTest, hostMissHitAndFileIdentity) {
   EXPECT_EQ(read_->reads, 1);
   EXPECT_EQ(std::memcmp(first->data(), second->data(), 512), 0);
   const auto metrics = stats_->stats();
-  EXPECT_EQ(metrics.at(kCudfKvikioCacheMissBytes).sum, 512);
-  EXPECT_EQ(metrics.at(kCudfKvikioCacheHitBytes).sum, 512);
+  EXPECT_EQ(metrics.at(kCudfCacheMissBytes).sum, 512);
+  EXPECT_EQ(metrics.at(kCudfCacheHitBytes).sum, 512);
   EXPECT_EQ(ioStatistics_->read().sum(), 512);
   EXPECT_EQ(ioStatistics_->ramHit().sum(), 512);
   auto anotherFile = maybeCacheKvikioDataSource(
@@ -665,8 +664,8 @@ TEST_F(CachingDataSourceTest, ramMissReadsFromSsd) {
   EXPECT_EQ(read_->reads, 2);
 
   const auto metrics = stats_->stats();
-  EXPECT_EQ(metrics.at(kCudfKvikioCacheMissBytes).sum, 8192);
-  EXPECT_EQ(metrics.at(kCudfKvikioCacheSsdBytes).sum, 8192);
+  EXPECT_EQ(metrics.at(kCudfCacheMissBytes).sum, 8192);
+  EXPECT_EQ(metrics.at(kCudfCacheSsdBytes).sum, 8192);
   EXPECT_EQ(ioStatistics_->read().sum(), 8192);
   EXPECT_EQ(ioStatistics_->ssdRead().sum(), 8192);
 
@@ -808,8 +807,8 @@ TEST_F(CachingDataSourceTest, shorterReadAfterSsdSaveReadsRemotely) {
   EXPECT_EQ(std::memcmp(dst.data(), read_->data.data() + 64, dst.size()), 0);
   EXPECT_EQ(read_->reads, 2);
   const auto metrics = stats_->stats();
-  EXPECT_EQ(metrics.at(kCudfKvikioCacheMissBytes).sum, 4096 + 1024);
-  EXPECT_FALSE(metrics.contains(kCudfKvikioCacheSsdBytes));
+  EXPECT_EQ(metrics.at(kCudfCacheMissBytes).sum, 4096 + 1024);
+  EXPECT_FALSE(metrics.contains(kCudfCacheSsdBytes));
 
   cache->shutdown();
 }
@@ -928,10 +927,10 @@ TEST_F(
       (ReadState::Requests{
           {0, 1024}, {1024, 512}, {1536, 1024}, {2560, 1536}}));
   auto metrics = stats_->stats();
-  EXPECT_EQ(metrics.at(kCudfKvikioCacheMissBytes).sum, 4096);
-  EXPECT_EQ(metrics.at(kCudfKvikioCacheHitBytes).sum, 2560);
-  EXPECT_EQ(metrics.at(kCudfKvikioCacheReusedPrefixes).sum, 3);
-  EXPECT_EQ(metrics.at(kCudfKvikioCacheReusedPrefixBytes).sum, 2560);
+  EXPECT_EQ(metrics.at(kCudfCacheMissBytes).sum, 4096);
+  EXPECT_EQ(metrics.at(kCudfCacheHitBytes).sum, 2560);
+  EXPECT_EQ(metrics.at(kCudfCacheReusedPrefixes).sum, 3);
+  EXPECT_EQ(metrics.at(kCudfCacheReusedPrefixBytes).sum, 2560);
   auto owned = input->host_read_async(0, 1800).get();
   EXPECT_EQ(owned->size(), 1800);
   EXPECT_EQ(std::memcmp(owned->data(), read_->data.data(), 1800), 0);
@@ -998,8 +997,7 @@ TEST_F(CachingDataSourceTest, cacheCapacityFailureFallsBackWithoutCaching) {
   EXPECT_EQ(result->size(), read_->data.size());
   EXPECT_EQ(result->data()[result->size() - 1], 'b');
   EXPECT_EQ(read_->reads, 1);
-  EXPECT_EQ(
-      stats_->stats().at(kCudfKvikioCacheBypassBytes).sum, result->size());
+  EXPECT_EQ(stats_->stats().at(kCudfCacheBypassBytes).sum, result->size());
 }
 
 // A held entry cannot be dropped. When held entries leave no room, the piece
@@ -1020,7 +1018,7 @@ TEST_F(CachingDataSourceTest, cacheFullOfHeldEntriesFallsBackWithoutCaching) {
       std::memcmp(piece->data(), read_->data.data() + kHeldBytes, kPieceBytes),
       0);
   // The cache had no room, and the piece was read without it.
-  EXPECT_EQ(stats_->stats().at(kCudfKvikioCacheBypassBytes).sum, kPieceBytes);
+  EXPECT_EQ(stats_->stats().at(kCudfCacheBypassBytes).sum, kPieceBytes);
   EXPECT_FALSE(cache_->find({file.id(), kHeldBytes}, nullptr).has_value());
   // The piece is cached once the entry is released.
   held.reset();

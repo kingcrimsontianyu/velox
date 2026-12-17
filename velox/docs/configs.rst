@@ -1746,7 +1746,7 @@ Note: These configurations are experimental and subject to change.
      - bool
      - true
      - If true, log a reason for falling back to Velox CPU execution, when an operation is not supported in cuDF execution.
-   * - cudf.kvikio_cache_copy_threads
+   * - cudf.cache_copy_threads
      - integer
      - 16
      - Number of threads that copy KvikIO data from the AsyncDataCache to the GPU. The value must be positive. One thread pool serves the whole process. The value is read once, when the first cached GPU read creates the pool.
