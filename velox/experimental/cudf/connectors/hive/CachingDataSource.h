@@ -59,6 +59,8 @@ inline constexpr std::string_view kCudfCacheReusedPrefixBytes{
 /// hive.node-selection-strategy, session property node_selection_strategy).
 /// With Presto's default NO_PREFERENCE, the async data cache is therefore never
 /// used.
+/// Device reads must use a CUDA stream of the GPU that cuDF is registered on.
+/// The copies to the GPU run on that GPU.
 std::unique_ptr<cudf::io::datasource> maybeCacheKvikioDataSource(
     std::unique_ptr<cudf::io::datasource> kvikioSource,
     std::string_view path,

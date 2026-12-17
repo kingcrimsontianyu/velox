@@ -49,7 +49,6 @@
 #include <memory>
 #include <mutex>
 #include <string_view>
-#include <unordered_map>
 #include <vector>
 
 // A cuDF datasource that serves every read (host_read, host_read_async,
@@ -140,16 +139,6 @@ folly::Executor* copyExecutor() {
   return executor;
 }
 
-int deviceOf(cuda::stream_ref stream) {
-  int device{};
-#if defined(CUDART_VERSION) && CUDART_VERSION >= 12080
-  CUDF_CUDA_TRY(cudaStreamGetDevice(stream.get(), &device));
-#else
-  CUDF_CUDA_TRY(cudaGetDevice(&device));
-#endif
-  return device;
-}
-
 // Blocks until every copy queued on 'stream' has finished. The caller may then
 // use or free the destination.
 void waitForStream(cuda::stream_ref stream) {
@@ -201,30 +190,27 @@ class PinnedBufferPool {
     return *pool;
   }
 
-  // Lends a buffer for copies to 'device', which must be the current device.
-  // Waits until the last copy out of its memory has finished, so the caller
-  // can write to it.
-  PinnedBuffer get(int device);
+  // Lends a buffer for a copy to the GPU. Waits until the last copy out of its
+  // memory has finished, so the caller can write to it.
+  PinnedBuffer get();
 
   // Frees the memory in the pool, after its last copies finish. Memory that
   // is lent out at the time is put back later and freed by the next call.
   void freeAll();
 
   struct Memory {
-    int device{-1};
     uint8_t* data{nullptr};
     cudaEvent_t lastCopy{nullptr};
   };
 
-  // Puts memory back on the free list of its device.
+  // Puts memory back on the free list.
   void put(Memory memory);
 
  private:
   PinnedBufferPool() = default;
 
   std::mutex mutex_;
-  // Free memory, one list per device.
-  std::unordered_map<int, std::vector<Memory>> free_;
+  std::vector<Memory> free_;
 };
 
 // Pinned memory lent by PinnedBufferPool::get(). Puts the memory back into the
@@ -265,15 +251,13 @@ class PinnedBuffer {
   PinnedBufferPool::Memory memory_;
 };
 
-PinnedBuffer PinnedBufferPool::get(int device) {
+PinnedBuffer PinnedBufferPool::get() {
   Memory memory;
-  memory.device = device;
   {
     std::lock_guard<std::mutex> lock(mutex_);
-    auto it = free_.find(device);
-    if (it != free_.end() && !it->second.empty()) {
-      memory = it->second.back();
-      it->second.pop_back();
+    if (!free_.empty()) {
+      memory = free_.back();
+      free_.pop_back();
     }
   }
   try {
@@ -297,37 +281,32 @@ PinnedBuffer PinnedBufferPool::get(int device) {
 
 void PinnedBufferPool::put(Memory memory) {
   std::lock_guard<std::mutex> lock(mutex_);
-  // Creates the free list of the device on its first memory.
-  auto it = free_.try_emplace(memory.device).first;
-  it->second.push_back(memory);
+  free_.push_back(memory);
 }
 
 void PinnedBufferPool::freeAll() {
   std::lock_guard<std::mutex> lock(mutex_);
-  for (auto& [device, memories] : free_) {
-    ensureCudaContextForThread();
-    while (!memories.empty()) {
-      const Memory memory = memories.back();
-      memories.pop_back();
-      if (memory.lastCopy != nullptr) {
-        CUDF_CUDA_TRY(cudaEventSynchronize(memory.lastCopy));
-        CUDF_CUDA_TRY(cudaEventDestroy(memory.lastCopy));
-      }
-      if (memory.data != nullptr) {
-        pinnedResource().deallocate_sync(memory.data, kPinnedBufferBytes);
-      }
+  ensureCudaContextForThread();
+  while (!free_.empty()) {
+    const Memory memory = free_.back();
+    free_.pop_back();
+    if (memory.lastCopy != nullptr) {
+      CUDF_CUDA_TRY(cudaEventSynchronize(memory.lastCopy));
+      CUDF_CUDA_TRY(cudaEventDestroy(memory.lastCopy));
+    }
+    if (memory.data != nullptr) {
+      pinnedResource().deallocate_sync(memory.data, kPinnedBufferBytes);
     }
   }
 }
 
-// One device read: 'bytes' bytes at file 'offset' go to 'dst' on 'device',
+// One device read: 'bytes' bytes at file 'offset' go to 'dst' on the GPU,
 // copied on 'stream'.
 struct DeviceRead {
   size_t offset;
   size_t bytes;
   uint8_t* dst;
   cuda::stream_ref stream;
-  int device;
 };
 
 // Holds the KvikIO source and does the reads. Async work keeps it alive, since
@@ -680,7 +659,7 @@ class Reader {
            copied += kPinnedBufferBytes) {
         const auto bytesToCopy =
             std::min(kPinnedBufferBytes, block.size() - copied);
-        auto buffer = PinnedBufferPool::instance().get(read.device);
+        auto buffer = PinnedBufferPool::instance().get();
         std::memcpy(buffer.data(), block.data() + copied, bytesToCopy);
         buffer.copyToGpu(bytesToCopy, dst, read.stream);
         dst += bytesToCopy;
@@ -793,7 +772,7 @@ class CachingDataSource final : public cudf::io::datasource {
       return nothingToRead.get_future();
     }
     VELOX_CHECK_NOT_NULL(dst);
-    const DeviceRead read{offset, bytes, dst, stream, deviceOf(stream)};
+    const DeviceRead read{offset, bytes, dst, stream};
     // Ready once the copy thread has queued every GPU copy of the read.
     auto copiesQueuedPromise = std::make_shared<std::promise<size_t>>();
     auto copiesQueued = copiesQueuedPromise->get_future();
@@ -842,7 +821,7 @@ class CachingDataSource final : public cudf::io::datasource {
       return 0;
     }
     VELOX_CHECK_NOT_NULL(dst);
-    const DeviceRead read{offset, bytes, dst, stream, deviceOf(stream)};
+    const DeviceRead read{offset, bytes, dst, stream};
     // Runs on the caller's thread, not on the two pools.
     const auto queued =
         reader_->copyRangeToGpu(reader_->cacheRange(offset, bytes), read);
